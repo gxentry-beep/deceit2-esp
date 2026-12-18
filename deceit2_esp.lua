@@ -1,0 +1,554 @@
+-- Deceit 2 ESP | chams + tags + item esp | re-execute to unload
+-- repo: https://github.com/gxentry-beep/deceit2-esp
+
+local REPO_RAW = "https://raw.githubusercontent.com/gxentry-beep/deceit2-esp/main"
+local LIB_URL  = REPO_RAW .. "/ui/ZyronX.lua"
+
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+local UserInputService  = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CoreGui           = game:GetService("CoreGui")
+
+local LP     = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- // kill the previous build before the new one wakes up
+local previous = getgenv().DECEIT2_ESP
+if type(previous) == "table" and type(previous.Unload) == "function" then
+    pcall(previous.Unload)
+end
+
+local Library = loadstring(game:HttpGet(LIB_URL))()
+
+-- // ============================================================
+-- CONFIG
+-- ============================================================
+local CFG = {
+    PlayerChams   = true,
+    NameTags      = true,
+    HealthBar     = true,
+    Tracers       = false,
+    MedkitESP     = true,
+    AmmoESP       = true,
+    ItemLabels    = true,
+    MaxDistance   = 1500,
+    InnocentColor = Color3.fromRGB(255, 255, 255),
+    InfectedColor = Color3.fromRGB(255, 32, 32),
+    MedkitColor   = Color3.fromRGB(70, 255, 130),
+    AmmoColor     = Color3.fromRGB(255, 200, 40),
+}
+
+local HL_NAME      = "__D2ESP_HL"
+local ITEM_HL_NAME = "__D2ESP_ITEM_HL"
+local ITEM_TAGS    = {
+    MedkitPickup = { label = "Medkit", colorKey = "MedkitColor", toggleKey = "MedkitESP" },
+    BulletsPickup = { label = "Ammo",  colorKey = "AmmoColor",   toggleKey = "AmmoESP" },
+}
+
+-- // ============================================================
+-- INFECTED DETECTION
+-- The server sends AssignRoles(isInfected, infectedUserIds) to every client.
+-- Backup signals that replicate anyway: character attribute "Transformed"
+-- (monster form), player attribute "CanTransform" (infected with full bags),
+-- and the game's own "InfectedHighlight" child it puts on infected teammates.
+-- ============================================================
+local infectedIds = {}   -- userId -> true, from AssignRoles payload
+
+local function isInfected(plr)
+    if infectedIds[plr.UserId] then return true end
+    if plr:GetAttribute("CanTransform") == true then return true end
+    local bags = plr:GetAttribute("BloodBags")
+    if type(bags) == "number" and bags > 0 then return true end
+    local char = plr.Character
+    if char then
+        if char:GetAttribute("Transformed") == true then return true end
+        if char:FindFirstChild("InfectedHighlight") then return true end
+        if char:FindFirstChild("monster_test") then return true end
+    end
+    return false
+end
+
+local conns = {}
+local function connect(sig, fn)
+    local c = sig:Connect(fn)
+    table.insert(conns, c)
+    return c
+end
+
+-- // incoming remote listener — read only, never fires anything
+local remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+if remotes then
+    local assignRoles = remotes:WaitForChild("AssignRoles", 10)
+    if assignRoles then
+        connect(assignRoles.OnClientEvent, function(...)
+            local args = table.pack(...)
+            for i = 1, args.n do
+                local v = args[i]
+                if type(v) == "table" then
+                    local fresh = {}
+                    for _, entry in ipairs(v) do
+                        local uid = nil
+                        if type(entry) == "number" then
+                            uid = entry
+                        elseif typeof(entry) == "Instance" and entry:IsA("Player") then
+                            uid = entry.UserId
+                        end
+                        if uid then fresh[uid] = true end
+                    end
+                    infectedIds = fresh
+                end
+            end
+        end)
+    end
+end
+
+-- // ============================================================
+-- DRAWING HELPERS
+-- ============================================================
+local hasDrawing = Drawing ~= nil and Drawing.new ~= nil
+
+local function newDraw(kind)
+    if not hasDrawing then return nil end
+    local ok, obj = pcall(Drawing.new, kind)
+    if not ok then return nil end
+    obj.Visible = false
+    return obj
+end
+
+local function killDraw(obj)
+    if not obj then return end
+    pcall(function()
+        obj.Visible = false
+        obj:Destroy()
+    end)
+end
+
+local function w2s(pos)
+    if not Camera then return nil, false end
+    local sp, onScreen = Camera:WorldToViewportPoint(pos)
+    return Vector2.new(sp.X, sp.Y), onScreen
+end
+
+-- // ============================================================
+-- PLAYER STATE (per-character highlight + per-player drawings)
+-- ============================================================
+local hlForChar = {}     -- character Model -> Highlight
+
+local function dropCharHighlight(char)
+    local hl = hlForChar[char]
+    if hl then
+        pcall(hl.Destroy, hl)
+        hlForChar[char] = nil
+    end
+end
+
+local function ensureCharHighlight(char)
+    local hl = hlForChar[char]
+    if hl and hl.Parent == char then return hl end
+    hl = char:FindFirstChild(HL_NAME)
+    if not hl then
+        hl = Instance.new("Highlight")
+        hl.Name = HL_NAME
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.Parent = char
+    end
+    hlForChar[char] = hl
+    return hl
+end
+
+local function dropAllCharHighlights()
+    for char, hl in pairs(hlForChar) do
+        pcall(hl.Destroy, hl)
+        hlForChar[char] = nil
+    end
+end
+
+local drawForPlayer = setmetatable({}, { __mode = "k" })
+
+local function ensurePlayerDrawings(plr)
+    local d = drawForPlayer[plr]
+    if d then return d end
+    d = {
+        name   = newDraw("Text"),
+        bg     = newDraw("Square"),
+        fill   = newDraw("Square"),
+        tracer = newDraw("Line"),
+    }
+    if d.name then
+        d.name.Size = 14
+        d.name.Center = true
+        d.name.Outline = true
+        d.name.OutlineColor = Color3.fromRGB(0, 0, 0)
+    end
+    if d.tracer then
+        d.tracer.Thickness = 1
+        d.tracer.Transparency = 0.35
+    end
+    drawForPlayer[plr] = d
+    return d
+end
+
+local function dropPlayerDrawings(plr)
+    local d = drawForPlayer[plr]
+    if d then
+        killDraw(d.name)
+        killDraw(d.bg)
+        killDraw(d.fill)
+        killDraw(d.tracer)
+        drawForPlayer[plr] = nil
+    end
+end
+
+-- // ============================================================
+-- ITEM STATE
+-- ============================================================
+local itemState = {}   -- model -> { hl, text, tag }
+
+local function itemAnchor(model)
+    local ok, cf, size = pcall(function()
+        if model:IsA("Model") then
+            return model:GetBoundingBox()
+        elseif model:IsA("BasePart") then
+            return model.CFrame, model.Size
+        end
+    end)
+    if ok and cf then
+        return cf.Position + Vector3.new(0, size.Y / 2 + 1.2, 0), cf.Position
+    end
+    return nil, nil
+end
+
+local function dropItem(model)
+    local st = itemState[model]
+    if not st then return end
+    if st.hl then pcall(st.hl.Destroy, st.hl) end
+    killDraw(st.text)
+    itemState[model] = nil
+end
+
+local function ensureItem(model, tag)
+    local st = itemState[model]
+    if st and st.hl and st.hl.Parent == model then return st end
+    if st then dropItem(model) end
+
+    local hl = model:FindFirstChild(ITEM_HL_NAME)
+    if not hl then
+        hl = Instance.new("Highlight")
+        hl.Name = ITEM_HL_NAME
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.Parent = model
+    end
+    st = { hl = hl, text = newDraw("Text"), tag = tag }
+    if st.text then
+        st.text.Size = 13
+        st.text.Center = true
+        st.text.Outline = true
+        st.text.OutlineColor = Color3.fromRGB(0, 0, 0)
+    end
+    itemState[model] = st
+    return st
+end
+
+-- // tag watchers — pickups get tagged when a match map loads
+for tag, spec in pairs(ITEM_TAGS) do
+    connect(CollectionService:GetInstanceRemovedSignal(tag), function(model)
+        dropItem(model)
+    end)
+    for _, model in ipairs(CollectionService:GetTagged(tag)) do
+        ensureItem(model, tag)
+    end
+end
+
+-- // ============================================================
+-- UPDATE LOOP
+-- ============================================================
+local unloaded = false
+local itemScanAt = 0
+
+local function hidePlayerDrawings(d)
+    if not d then return end
+    if d.name then d.name.Visible = false end
+    if d.bg then d.bg.Visible = false end
+    if d.fill then d.fill.Visible = false end
+    if d.tracer then d.tracer.Visible = false end
+end
+
+local function updatePlayers()
+    if not Camera then return end
+    local camPos = Camera.CFrame.Position
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP then
+            local char = plr.Character
+            local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart or char:FindFirstChild("Torso"))
+
+            if char and root then
+                local infected = isInfected(plr)
+                local col = infected and CFG.InfectedColor or CFG.InnocentColor
+
+                if CFG.PlayerChams then
+                    local hl = ensureCharHighlight(char)
+                    hl.FillColor = col
+                    hl.OutlineColor = col
+                    hl.FillTransparency = infected and 0.35 or 0.5
+                    hl.OutlineTransparency = 0
+                elseif hlForChar[char] then
+                    dropCharHighlight(char)
+                end
+
+                local dist = (camPos - root.Position).Magnitude
+                local d = drawForPlayer[plr]
+
+                if dist <= CFG.MaxDistance and (CFG.NameTags or CFG.HealthBar or CFG.Tracers) then
+                    local screen, onScreen = w2s(root.Position + Vector3.new(0, 3, 0))
+                    d = ensurePlayerDrawings(plr)
+
+                    if onScreen and screen then
+                        local hum = char:FindFirstChildOfClass("Humanoid")
+
+                        if CFG.NameTags and d.name then
+                            d.name.Text = (infected and "[INF] " or "") .. plr.DisplayName
+                            d.name.Color = col
+                            d.name.Position = screen
+                            d.name.Visible = true
+                        elseif d.name then
+                            d.name.Visible = false
+                        end
+
+                        if CFG.HealthBar and hum and d.bg and d.fill then
+                            local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+                            local barW, barH = 60, 4
+                            local bx, by = screen.X - barW / 2, screen.Y + 10
+                            d.bg.Position = Vector2.new(bx, by)
+                            d.bg.Size = Vector2.new(barW, barH)
+                            d.bg.Color = Color3.fromRGB(0, 0, 0)
+                            d.bg.Transparency = 0.25
+                            d.bg.Visible = true
+                            d.fill.Position = Vector2.new(bx, by)
+                            d.fill.Size = Vector2.new(barW * pct, barH)
+                            d.fill.Color = infected and CFG.InfectedColor or Color3.fromRGB(60, 230, 90)
+                            d.fill.Visible = true
+                        elseif d.bg and d.fill then
+                            d.bg.Visible = false
+                            d.fill.Visible = false
+                        end
+
+                        if CFG.Tracers and d.tracer then
+                            local vp = Camera.ViewportSize
+                            d.tracer.From = Vector2.new(vp.X / 2, vp.Y)
+                            d.tracer.To = Vector2.new(screen.X, screen.Y - 14)
+                            d.tracer.Color = col
+                            d.tracer.Visible = true
+                        elseif d.tracer then
+                            d.tracer.Visible = false
+                        end
+                    else
+                        hidePlayerDrawings(d)
+                    end
+                else
+                    hidePlayerDrawings(d)
+                end
+            else
+                if char and hlForChar[char] then dropCharHighlight(char) end
+                hidePlayerDrawings(drawForPlayer[plr])
+            end
+        end
+    end
+end
+
+local function updateItems()
+    if not Camera then return end
+    local camPos = Camera.CFrame.Position
+
+    for tag, spec in pairs(ITEM_TAGS) do
+        local enabled = CFG[spec.toggleKey]
+        local col = CFG[spec.colorKey]
+        for _, model in ipairs(CollectionService:GetTagged(tag)) do
+            if model.Parent then
+                if enabled then
+                    local st = ensureItem(model, tag)
+                    if st.hl then
+                        st.hl.FillColor = col
+                        st.hl.OutlineColor = col
+                        st.hl.FillTransparency = 0.6
+                        st.hl.OutlineTransparency = 0
+                    end
+
+                    if st.text then
+                        if CFG.ItemLabels then
+                            local topPos, centerPos = itemAnchor(model)
+                            if topPos and centerPos then
+                                local dist = (camPos - centerPos).Magnitude
+                                local screen, onScreen = w2s(topPos)
+                                if onScreen and screen and dist <= CFG.MaxDistance then
+                                    local label = spec.label
+                                    if tag == "BulletsPickup" then
+                                        local left = model:GetAttribute("BulletsLeft")
+                                        if type(left) == "number" then
+                                            label = label .. " x" .. tostring(left)
+                                        end
+                                    end
+                                    st.text.Text = label .. " · " .. math.floor(dist) .. "m"
+                                    st.text.Color = col
+                                    st.text.Position = screen
+                                    st.text.Visible = true
+                                else
+                                    st.text.Visible = false
+                                end
+                            else
+                                st.text.Visible = false
+                            end
+                        else
+                            st.text.Visible = false
+                        end
+                    end
+                else
+                    dropItem(model)
+                end
+            else
+                dropItem(model)
+            end
+        end
+    end
+end
+
+local renderConn = RunService.RenderStepped:Connect(function(dt)
+    if unloaded then return end
+    pcall(updatePlayers)
+
+    itemScanAt = itemScanAt + dt
+    if itemScanAt >= 0.25 then
+        itemScanAt = 0
+        pcall(updateItems)
+    end
+end)
+
+-- // players who leave — prune their drawings
+connect(Players.PlayerRemoving, function(plr)
+    dropPlayerDrawings(plr)
+end)
+
+-- // ============================================================
+-- UNLOAD
+-- ============================================================
+local unload
+
+local function teardown()
+    if unloaded then return end
+    unloaded = true
+
+    pcall(function() renderConn:Disconnect() end)
+    for _, c in ipairs(conns) do pcall(c.Disconnect, c) end
+    table.clear(conns)
+
+    dropAllCharHighlights()
+    for model in pairs(itemState) do dropItem(model) end
+    for plr in pairs(drawForPlayer) do dropPlayerDrawings(plr) end
+
+    pcall(function()
+        for _, g in ipairs(CoreGui:GetChildren()) do
+            if g.Name:sub(1, 10) == "ZyronX_UI_" then g:Destroy() end
+        end
+    end)
+    pcall(function()
+        local pg = LP:FindFirstChild("PlayerGui")
+        if pg then
+            for _, g in ipairs(pg:GetChildren()) do
+                if g.Name:sub(1, 10) == "ZyronX_UI_" then g:Destroy() end
+            end
+        end
+    end)
+
+    getgenv().DECEIT2_ESP = nil
+end
+
+unload = teardown
+
+-- // ============================================================
+-- UI — ZyronX library, loaded from the repo
+-- ============================================================
+local Window = Library:CreateWindow({
+    Title = "Deceit 2 ESP",
+    Subtitle = "chams · tags · items",
+    SubtitleColor = Color3.fromRGB(255, 70, 70),
+    SphereText = true,
+    SphereWords = "D2",
+})
+
+local VisualsTab = Window:CreateTab("Visuals", true, false)
+local V_Page = VisualsTab:CreatePage("ESP")
+
+local PlayersSection = V_Page:CreateSection("Players")
+PlayersSection:AddToggle("Player Chams", CFG.PlayerChams, function(state)
+    CFG.PlayerChams = state
+    if not state then dropAllCharHighlights() end
+end)
+PlayersSection:AddColorPicker("Innocent Color", CFG.InnocentColor, function(color)
+    CFG.InnocentColor = color
+end)
+PlayersSection:AddColorPicker("Infected Color", CFG.InfectedColor, function(color)
+    CFG.InfectedColor = color
+end)
+PlayersSection:AddToggle("Name Tags", CFG.NameTags, function(state)
+    CFG.NameTags = state
+end)
+PlayersSection:AddToggle("Health Bars", CFG.HealthBar, function(state)
+    CFG.HealthBar = state
+end)
+PlayersSection:AddToggle("Tracers", CFG.Tracers, function(state)
+    CFG.Tracers = state
+end)
+
+local ItemsSection = V_Page:CreateSection("Items")
+ItemsSection:AddToggle("Medkit ESP", CFG.MedkitESP, function(state)
+    CFG.MedkitESP = state
+end)
+ItemsSection:AddColorPicker("Medkit Color", CFG.MedkitColor, function(color)
+    CFG.MedkitColor = color
+end)
+ItemsSection:AddToggle("Ammo ESP", CFG.AmmoESP, function(state)
+    CFG.AmmoESP = state
+end)
+ItemsSection:AddColorPicker("Ammo Color", CFG.AmmoColor, function(color)
+    CFG.AmmoColor = color
+end)
+ItemsSection:AddToggle("Item Labels", CFG.ItemLabels, function(state)
+    CFG.ItemLabels = state
+end)
+
+local RangeSection = V_Page:CreateSection("Range")
+RangeSection:AddSlider("Max Distance", 100, 3000, CFG.MaxDistance, function(val)
+    CFG.MaxDistance = val
+end)
+
+local SettingsTab = Window:CreateTab("Settings", false, false)
+local S_Page = SettingsTab:CreatePage("Session")
+local SessionSection = S_Page:CreateSection("Cheat")
+SessionSection:AddButton("Unload Everything", function()
+    unload()
+end)
+SessionSection:AddCopyButton("Unload Keybind", "RightShift", {
+    Title = "Unload Keybind",
+    Description = "Press RightShift at any time to tear down every ESP feature and the UI. Re-executing the script also unloads the old build first.",
+})
+
+connect(UserInputService.InputBegan, function(input, processed)
+    if processed then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        unload()
+    end
+end)
+
+getgenv().DECEIT2_ESP = { Unload = unload, Version = "1.0" }
+
+Library:Notify({
+    Title = "Deceit 2 ESP loaded",
+    Description = "White = innocent, Red = infected. RightShift unloads.",
+    Duration = 4,
+})
+
+
+
+
