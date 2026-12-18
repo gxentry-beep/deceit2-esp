@@ -33,7 +33,7 @@ local CFG = {
     MedkitESP     = true,
     AmmoESP       = true,
     ItemLabels    = true,
-    MaxDistance   = 1500,
+    MaxDistance   = 700,
     InnocentColor = Color3.fromRGB(255, 255, 255),
     InfectedColor = Color3.fromRGB(255, 32, 32),
     MedkitColor   = Color3.fromRGB(70, 255, 130),
@@ -45,6 +45,11 @@ local ITEM_HL_NAME = "__D2ESP_ITEM_HL"
 local ITEM_TAGS    = {
     MedkitPickup = { label = "Medkit", colorKey = "MedkitColor", toggleKey = "MedkitESP" },
     BulletsPickup = { label = "Ammo",  colorKey = "AmmoColor",   toggleKey = "AmmoESP" },
+}
+-- model names straight out of PickupsConfig (MEDKIT.MODEL_NAME / BULLETS.MODEL_NAME)
+local ITEM_MODEL_NAME = {
+    MedkitPickup = "medkit_roblox",
+    BulletsPickup = "bullets_box",
 }
 
 -- // ============================================================
@@ -251,14 +256,11 @@ local function ensureItem(model, tag)
     return st
 end
 
--- // tag watchers — pickups get tagged when a match map loads
-for tag, spec in pairs(ITEM_TAGS) do
+-- // pickups leaving the tag (consumed / delisted) — prune their visuals
+for tag in pairs(ITEM_TAGS) do
     connect(CollectionService:GetInstanceRemovedSignal(tag), function(model)
         dropItem(model)
     end)
-    for _, model in ipairs(CollectionService:GetTagged(tag)) do
-        ensureItem(model, tag)
-    end
 end
 
 -- // ============================================================
@@ -358,58 +360,85 @@ local function updatePlayers()
     end
 end
 
+-- pickups by tag, plus the game's own MODEL_NAME match as a fallback — the
+-- server does not always tag the map pickups, the game's PickupOutline does
+-- the same name match for itself
+local function collectPickups()
+    local list = {}
+    for tag in pairs(ITEM_TAGS) do
+        for _, m in ipairs(CollectionService:GetTagged(tag)) do
+            list[m] = tag
+        end
+    end
+    for _, top in ipairs(workspace:GetChildren()) do
+        local pk = top:FindFirstChild("Pickups")
+        if pk then
+            for _, d in ipairs(pk:GetDescendants()) do
+                if d:IsA("Model") then
+                    local tag = nil
+                    for t, name in pairs(ITEM_MODEL_NAME) do
+                        if d.Name == name then tag = t break end
+                    end
+                    if tag and not list[d] then list[d] = tag end
+                end
+            end
+        end
+    end
+    return list
+end
+
 local function updateItems()
     if not Camera then return end
     local camPos = Camera.CFrame.Position
+    local pickups = collectPickups()
 
-    for tag, spec in pairs(ITEM_TAGS) do
+    for model, tag in pairs(pickups) do
+        local spec = ITEM_TAGS[tag]
         local enabled = CFG[spec.toggleKey]
         local col = CFG[spec.colorKey]
-        for _, model in ipairs(CollectionService:GetTagged(tag)) do
-            if model.Parent then
-                if enabled then
-                    local st = ensureItem(model, tag)
-                    if st.hl then
-                        st.hl.FillColor = col
-                        st.hl.OutlineColor = col
-                        st.hl.FillTransparency = 0.6
-                        st.hl.OutlineTransparency = 0
-                    end
+        local topPos, centerPos = itemAnchor(model)
+        local dist = centerPos and (camPos - centerPos).Magnitude or math.huge
 
-                    if st.text then
-                        if CFG.ItemLabels then
-                            local topPos, centerPos = itemAnchor(model)
-                            if topPos and centerPos then
-                                local dist = (camPos - centerPos).Magnitude
-                                local screen, onScreen = w2s(topPos)
-                                if onScreen and screen and dist <= CFG.MaxDistance then
-                                    local label = spec.label
-                                    if tag == "BulletsPickup" then
-                                        local left = model:GetAttribute("BulletsLeft")
-                                        if type(left) == "number" then
-                                            label = label .. " x" .. tostring(left)
-                                        end
-                                    end
-                                    st.text.Text = label .. " · " .. math.floor(dist) .. "m"
-                                    st.text.Color = col
-                                    st.text.Position = screen
-                                    st.text.Visible = true
-                                else
-                                    st.text.Visible = false
-                                end
-                            else
-                                st.text.Visible = false
+        if model.Parent and enabled and dist <= CFG.MaxDistance then
+            local st = ensureItem(model, tag)
+            if st.hl then
+                st.hl.FillColor = col
+                st.hl.OutlineColor = col
+                st.hl.FillTransparency = 0.6
+                st.hl.OutlineTransparency = 0
+            end
+
+            if st.text then
+                if CFG.ItemLabels and topPos then
+                    local screen, onScreen = w2s(topPos)
+                    if onScreen and screen then
+                        local label = spec.label
+                        if tag == "BulletsPickup" then
+                            local left = model:GetAttribute("BulletsLeft")
+                            if type(left) == "number" then
+                                label = label .. " x" .. tostring(left)
                             end
-                        else
-                            st.text.Visible = false
                         end
+                        st.text.Text = label .. " · " .. math.floor(dist) .. "m"
+                        st.text.Color = col
+                        st.text.Position = screen
+                        st.text.Visible = true
+                    else
+                        st.text.Visible = false
                     end
                 else
-                    dropItem(model)
+                    st.text.Visible = false
                 end
-            else
-                dropItem(model)
             end
+        else
+            dropItem(model)
+        end
+    end
+
+    -- pickups that vanished/consumed — prune
+    for model in pairs(itemState) do
+        if not pickups[model] or not model.Parent then
+            dropItem(model)
         end
     end
 end
@@ -541,7 +570,7 @@ connect(UserInputService.InputBegan, function(input, processed)
     end
 end)
 
-getgenv().DECEIT2_ESP = { Unload = unload, Version = "1.0" }
+getgenv().DECEIT2_ESP = { Unload = unload, Version = "1.0", IsInfected = isInfected }
 
 Library:Notify({
     Title = "Deceit 2 ESP loaded",
