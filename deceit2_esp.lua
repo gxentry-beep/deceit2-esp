@@ -469,7 +469,6 @@ local unload
 local function teardown()
     if unloaded then return end
     unloaded = true
-    getgenv().__deceit_kill_trace = debug.traceback("teardown")
 
     pcall(function() renderConn:Disconnect() end)
     for _, c in ipairs(conns) do pcall(c.Disconnect, c) end
