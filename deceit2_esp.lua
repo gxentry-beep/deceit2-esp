@@ -578,23 +578,39 @@ local SessionSection = S_Page:CreateSection("Cheat")
 SessionSection:AddButton("Unload Everything", function()
     unload()
 end)
-SessionSection:AddCopyButton("Unload Keybind", "RightShift", {
+SessionSection:AddCopyButton("Unload Keybind", "K", {
     Title = "Unload Keybind",
-    Description = "Press RightShift at any time to tear down every ESP feature and the UI. Re-executing the script also unloads the old build first.",
+    Description = "Press K at any time to tear down every ESP feature and the UI. Re-executing the script also unloads the old build first.",
 })
+SessionSection:AddCopyButton("Hide UI Keybind", "RightShift", {
+    Title = "Hide UI Keybind",
+    Description = "Press RightShift to hide the menu. Press it again to bring it back. ESP keeps running while hidden.",
+})
+
+-- // hide / show the window — the library repositions its bottom bar off
+-- MainFrame.Visible on its own, so flipping the frame is the whole toggle
+local uiHidden = false
+local function toggleUI()
+    local mainFrame = Window and Window.MainFrame
+    if not mainFrame then return end
+    uiHidden = not uiHidden
+    mainFrame.Visible = not uiHidden
+end
 
 connect(UserInputService.InputBegan, function(input, processed)
     if processed then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then
+    if input.KeyCode == Enum.KeyCode.K then
         unload()
+    elseif input.KeyCode == Enum.KeyCode.RightShift then
+        toggleUI()
     end
 end)
 
-getgenv().DECEIT2_ESP = { Unload = unload, Version = "1.0", IsInfected = isInfected }
+getgenv().DECEIT2_ESP = { Unload = unload, ToggleUI = toggleUI, Version = "1.0", IsInfected = isInfected }
 
 Library:Notify({
     Title = "Deceit 2 ESP loaded",
-    Description = "White = innocent, Red = infected. RightShift unloads.",
+    Description = "White = innocent, Red = infected. K unloads, RightShift hides the UI.",
     Duration = 4,
 })
 
