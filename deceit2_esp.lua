@@ -109,6 +109,23 @@ if remotes then
     end
 end
 
+-- // round over — drop the carried-over infected list so it never leaks into
+-- the next match's colours
+local gameValuesFolder = ReplicatedStorage:FindFirstChild("GameValues")
+if gameValuesFolder then
+    connect(gameValuesFolder:GetAttributeChangedSignal("PhaseStage"), function()
+        local stage = gameValuesFolder:GetAttribute("PhaseStage")
+        if stage == nil or stage == "" then
+            infectedIds = {}
+        end
+    end)
+    connect(gameValuesFolder:GetAttributeChangedSignal("MatchActive"), function()
+        if gameValuesFolder:GetAttribute("MatchActive") ~= true then
+            infectedIds = {}
+        end
+    end)
+end
+
 -- // ============================================================
 -- DRAWING HELPERS
 -- ============================================================
