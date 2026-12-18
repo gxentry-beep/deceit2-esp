@@ -1,0 +1,27 @@
+# Deceit 2 ESP
+
+Chams + player tags + ground item ESP for Deceit 2.
+
+## Load
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/gxentry-beep/deceit2-esp/main/deceit2_esp.lua"))()
+```
+
+## What it does
+
+- **Player chams** — full-body Highlight through walls. Innocent = white, infected = red.
+- **Name tags** — display name, distance, health bar, optional tracers.
+- **Item ESP** — medkits and ammo boxes on the ground, label with distance, ammo count when exposed.
+- **UI** — ZyronX library (`ui/ZyronX.lua`), loaded from this repo so the main script stays small.
+
+## Infected detection
+
+The server never sends the infected list to innocents, so red comes from the signals that do replicate:
+
+- character attribute `Transformed` (monster form — the game's own reveal)
+- player attribute `CanTransform` (infected standing at full blood bags)
+- the game's own `InfectedHighlight` child (infected teammates, when you are infected)
+- incoming `AssignRoles` payload (infected list when you are infected yourself)
+
+When re-executed, the previous build is unloaded first. `RightShift` or the Settings button unloads everything (UI, chams, drawings, connections).

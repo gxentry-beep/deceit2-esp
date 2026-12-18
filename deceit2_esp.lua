@@ -187,6 +187,8 @@ local function ensurePlayerDrawings(plr)
         d.name.Outline = true
         d.name.OutlineColor = Color3.fromRGB(0, 0, 0)
     end
+    if d.bg then d.bg.Filled = true end
+    if d.fill then d.fill.Filled = true end
     if d.tracer then
         d.tracer.Thickness = 1
         d.tracer.Transparency = 0.35
