@@ -28,12 +28,11 @@ local Library = loadstring(game:HttpGet(LIB_URL))()
 local CFG = {
     PlayerChams   = true,
     NameTags      = true,
-    HealthBar     = true,
     Tracers       = false,
     MedkitESP     = true,
     AmmoESP       = true,
     ItemLabels    = true,
-    MaxDistance   = 700,
+    MaxDistance   = 250,
     InnocentColor = Color3.fromRGB(255, 255, 255),
     InfectedColor = Color3.fromRGB(255, 32, 32),
     MedkitColor   = Color3.fromRGB(70, 255, 130),
@@ -194,8 +193,6 @@ local function ensurePlayerDrawings(plr)
     if d then return d end
     d = {
         name   = newDraw("Text"),
-        bg     = newDraw("Square"),
-        fill   = newDraw("Square"),
         tracer = newDraw("Line"),
     }
     if d.name then
@@ -204,8 +201,6 @@ local function ensurePlayerDrawings(plr)
         d.name.Outline = true
         d.name.OutlineColor = Color3.fromRGB(0, 0, 0)
     end
-    if d.bg then d.bg.Filled = true end
-    if d.fill then d.fill.Filled = true end
     if d.tracer then
         d.tracer.Thickness = 1
         d.tracer.Transparency = 0.35
@@ -218,8 +213,6 @@ local function dropPlayerDrawings(plr)
     local d = drawForPlayer[plr]
     if d then
         killDraw(d.name)
-        killDraw(d.bg)
-        killDraw(d.fill)
         killDraw(d.tracer)
         drawForPlayer[plr] = nil
     end
@@ -228,9 +221,14 @@ end
 -- // ============================================================
 -- ITEM STATE
 -- ============================================================
-local itemState = {}   -- model -> { hl, text, tag }
+local itemState = {}   -- model -> { hl, text, tag, top, center }
+local anchorCache = setmetatable({}, { __mode = "k" })   -- model -> { top, center }, pickups never move
+local itemFrame = 0
 
+-- bounding box is the expensive call — once per model, cached forever
 local function itemAnchor(model)
+    local c = anchorCache[model]
+    if c then return c.top, c.center end
     local ok, cf, size = pcall(function()
         if model:IsA("Model") then
             return model:GetBoundingBox()
@@ -238,8 +236,10 @@ local function itemAnchor(model)
             return model.CFrame, model.Size
         end
     end)
-    if ok and cf then
-        return cf.Position + Vector3.new(0, size.Y / 2 + 1.2, 0), cf.Position
+    if ok and cf and size then
+        c = { top = cf.Position + Vector3.new(0, size.Y / 2 + 1.2, 0), center = cf.Position }
+        anchorCache[model] = c
+        return c.top, c.center
     end
     return nil, nil
 end
@@ -264,7 +264,8 @@ local function ensureItem(model, tag)
         hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
         hl.Parent = model
     end
-    st = { hl = hl, text = newDraw("Text"), tag = tag }
+    local top, center = itemAnchor(model)
+    st = { hl = hl, text = newDraw("Text"), tag = tag, top = top, center = center, dist = math.huge }
     if st.text then
         st.text.Size = 13
         st.text.Center = true
@@ -291,8 +292,6 @@ local itemScanAt = 0
 local function hidePlayerDrawings(d)
     if not d then return end
     if d.name then d.name.Visible = false end
-    if d.bg then d.bg.Visible = false end
-    if d.fill then d.fill.Visible = false end
     if d.tracer then d.tracer.Visible = false end
 end
 
@@ -306,10 +305,12 @@ local function updatePlayers()
             local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart or char:FindFirstChild("Torso"))
 
             if char and root then
+                local dist = (camPos - root.Position).Magnitude
+                local inRange = dist <= CFG.MaxDistance
                 local infected = isInfected(plr)
                 local col = infected and CFG.InfectedColor or CFG.InnocentColor
 
-                if CFG.PlayerChams then
+                if CFG.PlayerChams and inRange then
                     local hl = ensureCharHighlight(char)
                     hl.FillColor = col
                     hl.OutlineColor = col
@@ -319,16 +320,13 @@ local function updatePlayers()
                     dropCharHighlight(char)
                 end
 
-                local dist = (camPos - root.Position).Magnitude
                 local d = drawForPlayer[plr]
 
-                if dist <= CFG.MaxDistance and (CFG.NameTags or CFG.HealthBar or CFG.Tracers) then
+                if inRange and (CFG.NameTags or CFG.Tracers) then
                     local screen, onScreen = w2s(root.Position + Vector3.new(0, 3, 0))
                     d = ensurePlayerDrawings(plr)
 
                     if onScreen and screen then
-                        local hum = char:FindFirstChildOfClass("Humanoid")
-
                         if CFG.NameTags and d.name then
                             d.name.Text = (infected and "[INF] " or "") .. plr.DisplayName
                             d.name.Color = col
@@ -336,24 +334,6 @@ local function updatePlayers()
                             d.name.Visible = true
                         elseif d.name then
                             d.name.Visible = false
-                        end
-
-                        if CFG.HealthBar and hum and d.bg and d.fill then
-                            local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-                            local barW, barH = 60, 4
-                            local bx, by = screen.X - barW / 2, screen.Y + 10
-                            d.bg.Position = Vector2.new(bx, by)
-                            d.bg.Size = Vector2.new(barW, barH)
-                            d.bg.Color = Color3.fromRGB(0, 0, 0)
-                            d.bg.Transparency = 0.25
-                            d.bg.Visible = true
-                            d.fill.Position = Vector2.new(bx, by)
-                            d.fill.Size = Vector2.new(barW * pct, barH)
-                            d.fill.Color = infected and CFG.InfectedColor or Color3.fromRGB(60, 230, 90)
-                            d.fill.Visible = true
-                        elseif d.bg and d.fill then
-                            d.bg.Visible = false
-                            d.fill.Visible = false
                         end
 
                         if CFG.Tracers and d.tracer then
@@ -406,7 +386,9 @@ local function collectPickups()
     return list
 end
 
-local function updateItems()
+-- scan is throttled (1s): finds pickups, gates them by range, owns Highlight
+-- creation/destruction. Anchors come from the cache — no GetBoundingBox churn.
+local function scanItems()
     if not Camera then return end
     local camPos = Camera.CFrame.Position
     local pickups = collectPickups()
@@ -414,42 +396,23 @@ local function updateItems()
     for model, tag in pairs(pickups) do
         local spec = ITEM_TAGS[tag]
         local enabled = CFG[spec.toggleKey]
-        local col = CFG[spec.colorKey]
-        local topPos, centerPos = itemAnchor(model)
-        local dist = centerPos and (camPos - centerPos).Magnitude or math.huge
-
-        if model.Parent and enabled and dist <= CFG.MaxDistance then
-            local st = ensureItem(model, tag)
-            if st.hl then
-                st.hl.FillColor = col
-                st.hl.OutlineColor = col
-                st.hl.FillTransparency = 0.6
-                st.hl.OutlineTransparency = 0
-            end
-
-            if st.text then
-                if CFG.ItemLabels and topPos then
-                    local screen, onScreen = w2s(topPos)
-                    if onScreen and screen then
-                        local label = spec.label
-                        if tag == "BulletsPickup" then
-                            local left = model:GetAttribute("BulletsLeft")
-                            if type(left) == "number" then
-                                label = label .. " x" .. tostring(left)
-                            end
-                        end
-                        st.text.Text = label .. " · " .. math.floor(dist) .. "m"
-                        st.text.Color = col
-                        st.text.Position = screen
-                        st.text.Visible = true
-                    else
-                        st.text.Visible = false
-                    end
-                else
-                    st.text.Visible = false
+        if enabled and model.Parent then
+            local st = itemState[model]
+            local _, center = itemAnchor(model)
+            local dist = center and (camPos - center).Magnitude or math.huge
+            if dist <= CFG.MaxDistance then
+                st = ensureItem(model, tag)
+                if st.hl then
+                    local col = CFG[spec.colorKey]
+                    st.hl.FillColor = col
+                    st.hl.OutlineColor = col
+                    st.hl.FillTransparency = 0.6
+                    st.hl.OutlineTransparency = 0
                 end
+            elseif st then
+                dropItem(model)
             end
-        else
+        elseif itemState[model] then
             dropItem(model)
         end
     end
@@ -462,14 +425,55 @@ local function updateItems()
     end
 end
 
+-- runs every frame: text follows the anchor smoothly, label text (distance,
+-- ammo count) refreshes at ~5 Hz so we are not rebuilding strings per frame
+local function animateItems()
+    if not Camera then return end
+    local camPos = Camera.CFrame.Position
+
+    itemFrame = itemFrame + 1
+    local refreshLabel = (itemFrame % 12) == 0
+
+    for model, st in pairs(itemState) do
+        if st.text then
+            if CFG.ItemLabels and st.top then
+                if refreshLabel or not st.labeled then
+                    st.labeled = true
+                    local spec = ITEM_TAGS[st.tag]
+                    local label = spec.label
+                    if st.tag == "BulletsPickup" then
+                        local left = model:GetAttribute("BulletsLeft")
+                        if type(left) == "number" then
+                            label = label .. " x" .. tostring(left)
+                        end
+                    end
+                    st.dist = st.center and (camPos - st.center).Magnitude or math.huge
+                    st.text.Text = label .. " · " .. math.floor(st.dist) .. "m"
+                    st.text.Color = CFG[spec.colorKey]
+                end
+                local screen, onScreen = w2s(st.top)
+                if onScreen and screen then
+                    st.text.Position = screen
+                    st.text.Visible = true
+                else
+                    st.text.Visible = false
+                end
+            else
+                st.text.Visible = false
+            end
+        end
+    end
+end
+
 local renderConn = RunService.RenderStepped:Connect(function(dt)
     if unloaded then return end
     pcall(updatePlayers)
+    pcall(animateItems)
 
     itemScanAt = itemScanAt + dt
-    if itemScanAt >= 0.25 then
+    if itemScanAt >= 1 then
         itemScanAt = 0
-        pcall(updateItems)
+        pcall(scanItems)
     end
 end)
 
@@ -542,9 +546,6 @@ end)
 PlayersSection:AddToggle("Name Tags", CFG.NameTags, function(state)
     CFG.NameTags = state
 end)
-PlayersSection:AddToggle("Health Bars", CFG.HealthBar, function(state)
-    CFG.HealthBar = state
-end)
 PlayersSection:AddToggle("Tracers", CFG.Tracers, function(state)
     CFG.Tracers = state
 end)
@@ -567,7 +568,7 @@ ItemsSection:AddToggle("Item Labels", CFG.ItemLabels, function(state)
 end)
 
 local RangeSection = V_Page:CreateSection("Range")
-RangeSection:AddSlider("Max Distance", 100, 3000, CFG.MaxDistance, function(val)
+RangeSection:AddSlider("Range Limit", 50, 500, CFG.MaxDistance, function(val)
     CFG.MaxDistance = val
 end)
 
