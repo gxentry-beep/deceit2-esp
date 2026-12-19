@@ -796,8 +796,15 @@ end
 
 do
     local mt = getrawmetatable(game)
-    local old = mt.__namecall
-    getgenv().__deceit_aim = { alive = true, remote = shootRemote, old = old, rewrite = rewriteAimCall }
+    -- always rewrite from the TRUE original namecall, never from a previous
+    -- hook: chaining hooks through a replaced getgenv slot turned the old
+    -- hook into a self-loop on reload and took the client's namecalls down.
+    local real = getgenv().__deceit_nc_orig
+    if not real then
+        real = mt.__namecall
+        getgenv().__deceit_nc_orig = real
+    end
+    getgenv().__deceit_aim = { alive = true, remote = shootRemote, old = real, rewrite = rewriteAimCall }
     setreadonly(mt, false)
     mt.__namecall = newcclosure(function(self, ...)
         local rt = getgenv().__deceit_aim
