@@ -791,6 +791,19 @@ local function rewriteAimCall(old, self, ...)
     if not ok2 and dbg then
         dbg.lastErr = tostring(err2)
     end
+    if dbg then
+        dbg.rewrote = (CFG.SilentAim and aimState.targetHum ~= nil and aimState.targetPart ~= nil) and true or false
+        if dbg.rewrote then
+            local n = 0
+            if type(args[4]) == "table" then
+                for _ in pairs(args[4]) do n = n + 1 end
+            end
+            dbg.humKeys = n
+            dbg.sentPart = aimState.targetPart and aimState.targetPart.Name
+            dbg.sentPoint = tostring(aimState.point)
+            dbg.sentCf = typeof(args[3])
+        end
+    end
     return old(self, table.unpack(args, 1, args.n))
 end
 
