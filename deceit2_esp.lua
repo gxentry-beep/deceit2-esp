@@ -329,33 +329,55 @@ local function dropAllBloodHighlights()
     end
 end
 
--- who actually drank? the drinker is the player leaning on the stand with
--- the game's replicated HandsBusy flag up (set for drink/payphone/place
--- actions) — a bystander standing next to the stand never gets painted.
--- no HandsBusy candidate and more than one body around -> no mark at all.
+-- who actually drank? scoring instead of pure distance:
+--   busy   — the game's replicated HandsBusy flag up (drink/payphone/place)
+--   facing — torso pointed at the stand
+--   still  — standing still (the drink locks the character in place)
+-- one busy candidate wins outright; otherwise the drinker is whoever is
+-- facing the stand while standing still. no discriminator + more than one
+-- body around -> no mark at all (never guess a bystander).
 local function onDrink(stand)
     local center = standCenter(stand)
     if not center then return end
     local now = os.clock()
 
-    local cands, busyCands = {}, {}
+    local cands, busyCands, faceCands = {}, {}, {}
     for _, plr in ipairs(Players:GetPlayers()) do
         local char = plr.Character
         local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart or char:FindFirstChild("Torso"))
         if root then
-            local d = (root.Position - center).Magnitude
+            -- horizontal distance — the stand bbox centre sits up the pole
+            local to = center - root.Position
+            local flat = Vector3.new(to.X, 0, to.Z)
+            local d = flat.Magnitude
             if d <= DRINK_NEAR_RADIUS then
-                table.insert(cands, { plr = plr, dist = d })
+                local look = root.CFrame.LookVector
+                local lookFlat = Vector3.new(look.X, 0, look.Z)
+                local facing = 0
+                if d > 0.05 and lookFlat.Magnitude > 0.05 then
+                    facing = lookFlat.Unit:Dot(flat.Unit)
+                end
+                local speed = root.AssemblyLinearVelocity.Magnitude
                 local busy = (handsBusyUntil[plr] and handsBusyUntil[plr] >= now)
                     or char:GetAttribute("HandsBusy") == true
-                if busy then
-                    table.insert(busyCands, { plr = plr, dist = d })
+                local entry = { plr = plr, dist = d, facing = facing, speed = speed, busy = busy }
+                table.insert(cands, entry)
+                if busy then table.insert(busyCands, entry) end
+                if not busy and facing >= 0.45 and speed <= 4 then
+                    table.insert(faceCands, entry)
                 end
             end
         end
     end
 
-    local pool = #busyCands > 0 and busyCands or (#cands == 1 and cands or nil)
+    local pool = nil
+    if #busyCands > 0 then
+        pool = busyCands
+    elseif #faceCands > 0 then
+        pool = faceCands
+    elseif #cands == 1 then
+        pool = cands
+    end
     if not pool then return end
 
     local pick, best = nil, math.huge
@@ -387,6 +409,8 @@ local function scanBlood()
         end
     end
 
+    local transitions = {}
+
     for _, stand in ipairs(CollectionService:GetTagged(BLOOD_TAG)) do
         local bag = stand:FindFirstChild(BLOOD_BAG_CHILD)
         local hasBag = bag ~= nil and #bag:GetChildren() > 0
@@ -395,7 +419,7 @@ local function scanBlood()
             bloodState[stand] = { hasBag = hasBag }
             st = bloodState[stand]
         else
-            if st.hasBag and not hasBag then onDrink(stand) end
+            if st.hasBag and not hasBag then table.insert(transitions, stand) end
             st.hasBag = hasBag
         end
 
@@ -425,6 +449,14 @@ local function scanBlood()
             end
         else
             dropBloodHighlight(stand)
+        end
+    end
+
+    -- one or two stands losing a bag between two polls = a drink. a pile of
+    -- stands flipping at once is the map resetting them (no drink involved).
+    if #transitions > 0 and #transitions <= 2 then
+        for _, stand in ipairs(transitions) do
+            onDrink(stand)
         end
     end
 
