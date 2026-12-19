@@ -707,51 +707,18 @@ local function updateAim()
     end
 end
 
--- shoot hook
+-- shoot hook — PARKED. The first __namecall hook attempt froze and
+-- crashed the client, so the shot rewrite is disabled in this build.
+-- FOV circle, target lock and blue chams all still run; the bullet
+-- redirect gets re-enabled only after a guarded hook is battle-tested.
 local shootRemote = nil
 do
     local blaster = ReplicatedStorage:FindFirstChild("Blaster")
     local remotes = blaster and blaster:FindFirstChild("Remotes")
     shootRemote = remotes and remotes:FindFirstChild("Shoot")
 end
-
-local aimHookAlive = true
-local oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-    if aimHookAlive and shootRemote and self == shootRemote and getnamecallmethod() == "FireServer"
-        and CFG.SilentAim and aimState.targetHum and aimState.targetPart then
-        local args = table.pack(...)
-        -- args[1] = timestamp, [2] = blaster, [3] = aim cframe, [4] = humans, [5] = payload
-        if Camera then
-            args[3] = CFrame.lookAt(Camera.CFrame.Position, aimState.point)
-        end
-        local keys = {}
-        if type(args[4]) == "table" then
-            for k in pairs(args[4]) do
-                keys[#keys + 1] = k
-            end
-        end
-        if #keys == 0 then keys = { "1" } end
-        local humans = {}
-        for _, k in ipairs(keys) do
-            humans[k] = aimState.targetHum
-        end
-        args[4] = humans
-        if type(args[5]) == "table" then
-            local parts, points = {}, {}
-            for _, k in ipairs(keys) do
-                parts[k] = aimState.targetPart
-                points[k] = aimState.point
-            end
-            args[5].parts = parts
-            args[5].points = points
-        end
-        if aimState.manipulated then
-            manipulatedUntil = os.clock() + 1.2
-        end
-        return oldNamecall(self, table.unpack(args, 1, args.n))
-    end
-    return oldNamecall(self, ...)
-end)
+local aimHookAlive = false
+local oldNamecall = nil
 
 -- // ============================================================
 -- UPDATE LOOP
