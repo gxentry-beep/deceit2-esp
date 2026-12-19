@@ -32,6 +32,7 @@ local CFG = {
     MedkitESP     = true,
     AmmoESP       = true,
     ItemLabels    = true,
+    Fullbright    = true,
     MaxDistance   = 250,
     InnocentColor = Color3.fromRGB(255, 255, 255),
     InfectedColor = Color3.fromRGB(255, 32, 32),
@@ -48,6 +49,74 @@ local BLOOD_HL_NAME      = "__D2ESP_BAG_HL"
 local DRINK_GLOW_TIME    = 3                      -- seconds the drinker glows green
 local DRINK_NEAR_RADIUS  = 15                     -- a drink happens within prompt range (~10), guard for map resets
 local BLOOD_SCAN_RATE    = 0.25                   -- stand state poll, seconds
+
+-- // ============================================================
+-- FULLBRIGHT — the blackout killer. Client-side Lighting only; the
+-- values are enforced every frame because the game's own lighting
+-- scripts keep writing their night values. Originals are snapshotted
+-- at load and put back on toggle-off / unload.
+-- ============================================================
+local Lighting = game:GetService("Lighting")
+
+local FB_TARGET = {
+    Brightness = 3,
+    Ambient = Color3.fromRGB(225, 225, 225),
+    OutdoorAmbient = Color3.fromRGB(225, 225, 225),
+    FogStart = 0,
+    FogEnd = 100000,
+    FogColor = Color3.fromRGB(225, 225, 225),
+    ClockTime = 14,
+    ExposureCompensation = 0.3,
+}
+
+local lightOrig = {
+    Brightness = Lighting.Brightness,
+    Ambient = Lighting.Ambient,
+    OutdoorAmbient = Lighting.OutdoorAmbient,
+    FogStart = Lighting.FogStart,
+    FogEnd = Lighting.FogEnd,
+    FogColor = Lighting.FogColor,
+    ClockTime = Lighting.ClockTime,
+    ExposureCompensation = Lighting.ExposureCompensation,
+}
+local atmosOrig = nil
+do
+    local atm = Lighting:FindFirstChildOfClass("Atmosphere")
+    if atm then
+        atmosOrig = { Density = atm.Density, Haze = atm.Haze }
+    end
+end
+
+local function applyFullbright()
+    local L = Lighting
+    if L.Brightness ~= FB_TARGET.Brightness then L.Brightness = FB_TARGET.Brightness end
+    if L.Ambient ~= FB_TARGET.Ambient then L.Ambient = FB_TARGET.Ambient end
+    if L.OutdoorAmbient ~= FB_TARGET.OutdoorAmbient then L.OutdoorAmbient = FB_TARGET.OutdoorAmbient end
+    if L.FogStart ~= FB_TARGET.FogStart then L.FogStart = FB_TARGET.FogStart end
+    if L.FogEnd ~= FB_TARGET.FogEnd then L.FogEnd = FB_TARGET.FogEnd end
+    if L.FogColor ~= FB_TARGET.FogColor then L.FogColor = FB_TARGET.FogColor end
+    if L.ClockTime ~= FB_TARGET.ClockTime then L.ClockTime = FB_TARGET.ClockTime end
+    if L.ExposureCompensation ~= FB_TARGET.ExposureCompensation then L.ExposureCompensation = FB_TARGET.ExposureCompensation end
+    local atm = L:FindFirstChildOfClass("Atmosphere")
+    if atm then
+        if atm.Density > 0.1 then atm.Density = 0.1 end
+        if atm.Haze > 0.1 then atm.Haze = 0.1 end
+    end
+end
+
+local function restoreLighting()
+    local L = Lighting
+    for k, v in pairs(lightOrig) do
+        pcall(function() L[k] = v end)
+    end
+    local atm = L:FindFirstChildOfClass("Atmosphere")
+    if atm and atmosOrig then
+        pcall(function()
+            atm.Density = atmosOrig.Density
+            atm.Haze = atmosOrig.Haze
+        end)
+    end
+end
 
 local HL_NAME      = "__D2ESP_HL"
 local ITEM_HL_NAME = "__D2ESP_ITEM_HL"
@@ -710,6 +779,7 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
     if unloaded then return end
     pcall(updatePlayers)
     pcall(animateItems)
+    if CFG.Fullbright then pcall(applyFullbright) end
 
     itemScanAt = itemScanAt + dt
     if itemScanAt >= 1 then
@@ -754,6 +824,7 @@ local function teardown()
     table.clear(handsBusyUntil)
     for model in pairs(itemState) do dropItem(model) end
     for plr in pairs(drawForPlayer) do dropPlayerDrawings(plr) end
+    pcall(restoreLighting)
 
     pcall(function()
         for _, g in ipairs(CoreGui:GetChildren()) do
@@ -787,6 +858,12 @@ local Window = Library:CreateWindow({
 
 local VisualsTab = Window:CreateTab("Visuals", true, false)
 local V_Page = VisualsTab:CreatePage("ESP")
+
+local WorldSection = V_Page:CreateSection("World")
+WorldSection:AddToggle("Fullbright", CFG.Fullbright, function(state)
+    CFG.Fullbright = state
+    if not state then restoreLighting() end
+end)
 
 local PlayersSection = V_Page:CreateSection("Players")
 PlayersSection:AddToggle("Player Chams", CFG.PlayerChams, function(state)
