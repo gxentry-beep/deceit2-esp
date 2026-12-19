@@ -121,32 +121,46 @@ end
 
 -- // ============================================================
 -- INFINITE AMMO (client-side, experimental)
--- The game ships an official ammo flag: AmmoConfig.INFINITE_ATTRIBUTE
--- ("InfiniteBullets") on the player + reserve "Bullets", and every
--- blaster Tool carries "_ammo" / "magazineSize" attributes. We keep
--- the local copies full so the client never blocks a shot or reload —
--- whether the server honours the extra shots is up to its Shoot
--- handler (server owns its own counters).
+-- Shooting is server-validated against the server's own magazine
+-- counter, so local flag writes only keep the trigger alive (the
+-- extra shots are ghost hits). The one gap left to probe is the
+-- RELOAD handler: when the real reserve (player attribute "Bullets",
+-- server-replicated) hits zero we keep asking the server to reload
+-- via its own Reload remote anyway. If its handler trusts the client
+-- -> real infinite ammo; if it checks the reserve -> it just shrugs.
 -- ============================================================
 local AMMO_ATTR = "_ammo"
 local MAG_ATTR = "magazineSize"
+local reloadAttemptAt = 0
 
 local function topUpAmmo()
-    if LP:GetAttribute("InfiniteBullets") ~= true then
-        LP:SetAttribute("InfiniteBullets", true)
-    end
-    if LP:GetAttribute("Bullets") ~= 20 then
-        LP:SetAttribute("Bullets", 20)
-    end
-    for _, container in ipairs({ LP:FindFirstChild("Backpack"), LP.Character }) do
+    local tools = {}
+    for _, container in ipairs({ LP.Character, LP:FindFirstChild("Backpack") }) do
         if container then
             for _, tool in ipairs(container:GetChildren()) do
                 if tool:IsA("Tool") then
                     local mag = tool:GetAttribute(MAG_ATTR)
-                    if type(mag) == "number" and tool:GetAttribute(AMMO_ATTR) ~= mag then
-                        tool:SetAttribute(AMMO_ATTR, mag)
+                    if type(mag) == "number" then
+                        if tool:GetAttribute(AMMO_ATTR) ~= mag then
+                            tool:SetAttribute(AMMO_ATTR, mag)
+                        end
+                        table.insert(tools, tool)
                     end
                 end
+            end
+        end
+    end
+
+    local reserve = LP:GetAttribute("Bullets")
+    if type(reserve) == "number" and reserve <= 0 and #tools > 0 and os.clock() >= reloadAttemptAt then
+        reloadAttemptAt = os.clock() + 0.5
+        local rs = ReplicatedStorage
+        local blaster = rs:FindFirstChild("Blaster")
+        local remotes = blaster and blaster:FindFirstChild("Remotes")
+        local reload = remotes and remotes:FindFirstChild("Reload")
+        if reload then
+            for _, tool in ipairs(tools) do
+                pcall(function() reload:FireServer(tool) end)
             end
         end
     end
