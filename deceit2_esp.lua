@@ -761,7 +761,31 @@ local function rewriteAimCall(old, self, ...)
     end
     local ok2, err2 = pcall(function()
         if CFG.SilentAim and aimState.targetHum and aimState.targetPart and Camera then
-            args[3] = CFrame.lookAt(Camera.CFrame.Position, aimState.point)
+            local origin = Camera.CFrame.Position
+            local point = aimState.point
+            if aimState.manipulated then
+                -- wall between shooter and target: the server re-casts the
+                -- shot from the cframe we send and the camera ray dies on the
+                -- wall. So stand the ray on the target's side of the wall:
+                -- cast from the head outwards towards the shooter, take the
+                -- first obstruction (the wall's inner face), back off 0.75
+                -- studs from it, and shoot from there into the head. Line of
+                -- sight from origin -> head is clear by construction.
+                local toCam = origin - point
+                if toCam.Magnitude > 0.05 then
+                    local dirOut = toCam.Unit
+                    rayParams.FilterDescendantsInstances = { LP.Character, aimState.targetChar }
+                    local wall = workspace:Raycast(point, dirOut * 60, rayParams)
+                    local standDist
+                    if wall then
+                        standDist = math.clamp(wall.Distance - 0.75, 0.4, 3.5)
+                    else
+                        standDist = 2
+                    end
+                    origin = point + dirOut * standDist
+                end
+            end
+            args[3] = CFrame.lookAt(origin, point)
             local keys = {}
             if type(args[4]) == "table" then
                 for k in pairs(args[4]) do
@@ -802,6 +826,9 @@ local function rewriteAimCall(old, self, ...)
             dbg.sentPart = aimState.targetPart and aimState.targetPart.Name
             dbg.sentPoint = tostring(aimState.point)
             dbg.sentCf = typeof(args[3])
+            if typeof(args[3]) == "CFrame" then
+                dbg.sentOrigin = tostring(args[3].Position)
+            end
         end
     end
     return old(self, table.unpack(args, 1, args.n))
