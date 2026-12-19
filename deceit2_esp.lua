@@ -707,20 +707,68 @@ local function updateAim()
     end
 end
 
--- shoot hook — PARKED while a safe variant is battle-tested out-of-band.
--- History: bare hookmetamethod froze the client; the newcclosure version
--- lost its Lua upvalues after conversion (oldNamecall read as nil), which
--- broke every namecall. The fix under test keeps ALL state in getgenv()
--- and never captures an upvalue inside the C closure. Until it passes,
--- the bullet redirect stays off and only the aim visuals run.
+-- shoot hook v3 — state lives in getgenv(), nothing is captured as an
+-- upvalue inside the C closure (v1 threw because it wasn't a C closure;
+-- v2 lost its upvalues after newcclosure so oldNamecall read as nil).
+-- The closure does one getgenv() lookup + identity compare per namecall
+-- and passes straight through; only a FireServer on the Shoot remote
+-- goes through the pcall'd rewrite.
 local shootRemote = nil
 do
     local blaster = ReplicatedStorage:FindFirstChild("Blaster")
     local remotes = blaster and blaster:FindFirstChild("Remotes")
     shootRemote = remotes and remotes:FindFirstChild("Shoot")
 end
-local aimHookAlive = false
-local oldNamecall = nil
+
+local function rewriteAimCall(old, self, ...)
+    local args = table.pack(...)
+    pcall(function()
+        if CFG.SilentAim and aimState.targetHum and aimState.targetPart and Camera then
+            args[3] = CFrame.lookAt(Camera.CFrame.Position, aimState.point)
+            local keys = {}
+            if type(args[4]) == "table" then
+                for k in pairs(args[4]) do
+                    keys[#keys + 1] = k
+                end
+            end
+            if #keys == 0 then keys = { "1" } end
+            local humans = {}
+            for _, k in ipairs(keys) do
+                humans[k] = aimState.targetHum
+            end
+            args[4] = humans
+            if type(args[5]) == "table" then
+                local parts, points = {}, {}
+                for _, k in ipairs(keys) do
+                    parts[k] = aimState.targetPart
+                    points[k] = aimState.point
+                end
+                args[5].parts = parts
+                args[5].points = points
+            end
+            if aimState.manipulated then
+                manipulatedUntil = os.clock() + 1.2
+            end
+        end
+    end)
+    return old(self, table.unpack(args, 1, args.n))
+end
+
+do
+    local mt = getrawmetatable(game)
+    local old = mt.__namecall
+    getgenv().__deceit_aim = { alive = true, remote = shootRemote, old = old, rewrite = rewriteAimCall }
+    setreadonly(mt, false)
+    mt.__namecall = newcclosure(function(self, ...)
+        local rt = getgenv().__deceit_aim
+        if rt and rt.alive and rt.remote and self == rt.remote and getnamecallmethod() == "FireServer" then
+            local ok, res = pcall(rt.rewrite, rt.old, self, ...)
+            if ok then return res end
+        end
+        return rt.old(self, ...)
+    end)
+    setreadonly(mt, true)
+end
 
 -- // ============================================================
 -- UPDATE LOOP
@@ -968,7 +1016,12 @@ local function teardown()
     for model in pairs(itemState) do dropItem(model) end
     for plr in pairs(drawForPlayer) do dropPlayerDrawings(plr) end
     pcall(restoreLighting)
-    aimHookAlive = false
+    pcall(function()
+        if getgenv().__deceit_aim then
+            getgenv().__deceit_aim.alive = false
+            getgenv().__deceit_aim.remote = nil
+        end
+    end)
     killDraw(aimCircle)
     killDraw(aimLabel)
 
