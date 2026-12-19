@@ -33,7 +33,10 @@ local CFG = {
     AmmoESP       = true,
     ItemLabels    = true,
     Fullbright    = true,
-    InfiniteAmmo  = true,
+    SilentAim     = true,
+    AimManip      = true,
+    AimFOV        = 150,
+    AimBlue       = Color3.fromRGB(60, 140, 255),
     MaxDistance   = 250,
     InnocentColor = Color3.fromRGB(255, 255, 255),
     InfectedColor = Color3.fromRGB(255, 32, 32),
@@ -120,51 +123,9 @@ local function restoreLighting()
 end
 
 -- // ============================================================
--- INFINITE AMMO (client-side, experimental)
--- Shooting is server-validated against the server's own magazine
--- counter, so local flag writes only keep the trigger alive (the
--- extra shots are ghost hits). The one gap left to probe is the
--- RELOAD handler: when the real reserve (player attribute "Bullets",
--- server-replicated) hits zero we keep asking the server to reload
--- via its own Reload remote anyway. If its handler trusts the client
--- -> real infinite ammo; if it checks the reserve -> it just shrugs.
+-- ammo hacks dropped — the server validates every shot against its
+-- own magazine counter, nothing client-side moves real bullets.
 -- ============================================================
-local AMMO_ATTR = "_ammo"
-local MAG_ATTR = "magazineSize"
-local reloadAttemptAt = 0
-
-local function topUpAmmo()
-    local tools = {}
-    for _, container in ipairs({ LP.Character, LP:FindFirstChild("Backpack") }) do
-        if container then
-            for _, tool in ipairs(container:GetChildren()) do
-                if tool:IsA("Tool") then
-                    local mag = tool:GetAttribute(MAG_ATTR)
-                    if type(mag) == "number" then
-                        if tool:GetAttribute(AMMO_ATTR) ~= mag then
-                            tool:SetAttribute(AMMO_ATTR, mag)
-                        end
-                        table.insert(tools, tool)
-                    end
-                end
-            end
-        end
-    end
-
-    local reserve = LP:GetAttribute("Bullets")
-    if type(reserve) == "number" and reserve <= 0 and #tools > 0 and os.clock() >= reloadAttemptAt then
-        reloadAttemptAt = os.clock() + 0.5
-        local rs = ReplicatedStorage
-        local blaster = rs:FindFirstChild("Blaster")
-        local remotes = blaster and blaster:FindFirstChild("Remotes")
-        local reload = remotes and remotes:FindFirstChild("Reload")
-        if reload then
-            for _, tool in ipairs(tools) do
-                pcall(function() reload:FireServer(tool) end)
-            end
-        end
-    end
-end
 
 local HL_NAME      = "__D2ESP_HL"
 local ITEM_HL_NAME = "__D2ESP_ITEM_HL"
@@ -634,6 +595,165 @@ local function zeroPrompts()
 end
 
 -- // ============================================================
+-- SILENT AIM + MANIPULATION
+-- Deceit's shots are computed fully client-side: BlasterController
+-- casts the rays, then fires Shoot:FireServer(timestamp, blaster,
+-- aimCFrame, humans, { spread, parts, points }). We hook __namecall
+-- and, for the player locked inside the FOV circle, rewrite the
+-- claims to them: aim cframe faces them, humans/parts/points name
+-- their Humanoid + hit point. Camera never moves — the shot just
+-- lands on whoever is in the circle.
+-- MANIPULATED = the locked target has no line of sight (wall between),
+-- the bullet is bent through it. Label sits under the FOV circle.
+-- ============================================================
+local aimState = {
+    targetPlr = nil, targetChar = nil, targetHum = nil, targetPart = nil, point = nil,
+    manipulated = false,
+}
+local manipulatedUntil = 0
+
+local aimCircle = newDraw("Circle")
+if aimCircle then
+    aimCircle.Thickness = 1
+    aimCircle.NumSides = 64
+    aimCircle.Filled = false
+    aimCircle.Transparency = 0.35
+    aimCircle.Color = Color3.fromRGB(255, 255, 255)
+end
+
+local aimLabel = newDraw("Text")
+if aimLabel then
+    aimLabel.Text = "MANIPULATED"
+    aimLabel.Size = 12
+    aimLabel.Center = true
+    aimLabel.Outline = true
+    aimLabel.OutlineColor = Color3.fromRGB(0, 0, 0)
+    aimLabel.Color = Color3.fromRGB(255, 60, 60)
+end
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function hasLineOfSight(char, point)
+    if not Camera then return true end
+    rayParams.FilterDescendantsInstances = { LP.Character, char }
+    local hit = workspace:Raycast(Camera.CFrame.Position, point - Camera.CFrame.Position, rayParams)
+    return hit == nil
+end
+
+local function pickAimTarget()
+    if not Camera then return nil end
+    local vp = Camera.ViewportSize
+    local center = Vector2.new(vp.X / 2, vp.Y / 2)
+    local best, bestDist = nil, CFG.AimFOV
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP then
+            local char = plr.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+            if char and hum and head and hum.Health > 0 then
+                local sp, onScreen = w2s(head.Position)
+                if onScreen and sp then
+                    local d = (sp - center).Magnitude
+                    if d <= bestDist then
+                        bestDist = d
+                        best = { plr = plr, char = char, hum = hum, part = head, point = head.Position }
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function updateAim()
+    if not Camera then return end
+    local target = nil
+    if CFG.SilentAim then target = pickAimTarget() end
+
+    if target then
+        aimState.targetPlr = target.plr
+        aimState.targetChar = target.char
+        aimState.targetHum = target.hum
+        aimState.targetPart = target.part
+        aimState.point = target.point
+        aimState.manipulated = CFG.AimManip and not hasLineOfSight(target.char, target.point)
+    else
+        aimState.targetPlr = nil
+        aimState.targetChar = nil
+        aimState.targetHum = nil
+        aimState.targetPart = nil
+        aimState.point = nil
+        aimState.manipulated = false
+    end
+
+    local vp = Camera.ViewportSize
+    local cx, cy = vp.X / 2, vp.Y / 2
+
+    if aimCircle then
+        aimCircle.Visible = CFG.SilentAim
+        if CFG.SilentAim then
+            aimCircle.Position = Vector2.new(cx, cy)
+            aimCircle.Radius = CFG.AimFOV
+        end
+    end
+
+    if aimLabel then
+        local show = CFG.SilentAim and CFG.AimManip and (aimState.manipulated or os.clock() < manipulatedUntil)
+        aimLabel.Visible = show
+        if show then
+            aimLabel.Position = Vector2.new(cx, cy + CFG.AimFOV + 10)
+        end
+    end
+end
+
+-- shoot hook
+local shootRemote = nil
+do
+    local blaster = ReplicatedStorage:FindFirstChild("Blaster")
+    local remotes = blaster and blaster:FindFirstChild("Remotes")
+    shootRemote = remotes and remotes:FindFirstChild("Shoot")
+end
+
+local aimHookAlive = true
+local oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+    if aimHookAlive and shootRemote and self == shootRemote and getnamecallmethod() == "FireServer"
+        and CFG.SilentAim and aimState.targetHum and aimState.targetPart then
+        local args = table.pack(...)
+        -- args[1] = timestamp, [2] = blaster, [3] = aim cframe, [4] = humans, [5] = payload
+        if Camera then
+            args[3] = CFrame.lookAt(Camera.CFrame.Position, aimState.point)
+        end
+        local keys = {}
+        if type(args[4]) == "table" then
+            for k in pairs(args[4]) do
+                keys[#keys + 1] = k
+            end
+        end
+        if #keys == 0 then keys = { "1" } end
+        local humans = {}
+        for _, k in ipairs(keys) do
+            humans[k] = aimState.targetHum
+        end
+        args[4] = humans
+        if type(args[5]) == "table" then
+            local parts, points = {}, {}
+            for _, k in ipairs(keys) do
+                parts[k] = aimState.targetPart
+                points[k] = aimState.point
+            end
+            args[5].parts = parts
+            args[5].points = points
+        end
+        if aimState.manipulated then
+            manipulatedUntil = os.clock() + 1.2
+        end
+        return oldNamecall(self, table.unpack(args, 1, args.n))
+    end
+    return oldNamecall(self, ...)
+end)
+
+-- // ============================================================
 -- UPDATE LOOP
 -- ============================================================
 local unloaded = false
@@ -666,13 +786,18 @@ local function updatePlayers()
                 local glowing = glowUntil ~= nil and os.clock() < glowUntil
                 if glowUntil ~= nil and not glowing then greenUntil[plr] = nil end
 
-                local col = glowing and CFG.GlowColor or (infected and CFG.InfectedColor or CFG.InnocentColor)
+                -- silent aim lock — the player inside the FOV circle turns blue
+                local aimed = aimState.targetPlr == plr
+
+                local col = glowing and CFG.GlowColor
+                    or (aimed and CFG.AimBlue
+                    or (infected and CFG.InfectedColor or CFG.InnocentColor))
 
                 if CFG.PlayerChams and inRange then
                     local hl = ensureCharHighlight(char)
                     hl.FillColor = col
                     hl.OutlineColor = col
-                    hl.FillTransparency = glowing and 0.3 or (infected and 0.35 or 0.5)
+                    hl.FillTransparency = (glowing or aimed) and 0.3 or (infected and 0.35 or 0.5)
                     hl.OutlineTransparency = 0
                 elseif hlForChar[char] then
                     dropCharHighlight(char)
@@ -825,10 +950,10 @@ end
 
 local renderConn = RunService.RenderStepped:Connect(function(dt)
     if unloaded then return end
+    pcall(updateAim)
     pcall(updatePlayers)
     pcall(animateItems)
     if CFG.Fullbright then pcall(applyFullbright) end
-    if CFG.InfiniteAmmo then pcall(topUpAmmo) end
 
     itemScanAt = itemScanAt + dt
     if itemScanAt >= 1 then
@@ -874,7 +999,9 @@ local function teardown()
     for model in pairs(itemState) do dropItem(model) end
     for plr in pairs(drawForPlayer) do dropPlayerDrawings(plr) end
     pcall(restoreLighting)
-    pcall(function() LP:SetAttribute("InfiniteBullets", nil) end)
+    aimHookAlive = false
+    killDraw(aimCircle)
+    killDraw(aimLabel)
 
     pcall(function()
         for _, g in ipairs(CoreGui:GetChildren()) do
@@ -913,14 +1040,6 @@ local WorldSection = V_Page:CreateSection("World")
 WorldSection:AddToggle("Fullbright", CFG.Fullbright, function(state)
     CFG.Fullbright = state
     if not state then restoreLighting() end
-end)
-WorldSection:AddToggle("Infinite Ammo", CFG.InfiniteAmmo, function(state)
-    CFG.InfiniteAmmo = state
-    if not state then
-        pcall(function()
-            LP:SetAttribute("InfiniteBullets", nil)
-        end)
-    end
 end)
 
 local PlayersSection = V_Page:CreateSection("Players")
@@ -977,6 +1096,23 @@ SessionSection:AddCopyButton("Hide UI Keybind", "RightShift", {
     Title = "Hide UI Keybind",
     Description = "Press RightShift to hide the menu. Press it again to bring it back. ESP keeps running while hidden.",
 })
+
+local AimTab = Window:CreateTab("Silent Aim", false, false)
+local A_Page = AimTab:CreatePage("Aim")
+
+local AimSection = A_Page:CreateSection("Silent Aim")
+AimSection:AddToggle("Silent Aim", CFG.SilentAim, function(state)
+    CFG.SilentAim = state
+end)
+AimSection:AddSlider("FOV", 30, 600, CFG.AimFOV, function(val)
+    CFG.AimFOV = val
+end)
+AimSection:AddToggle("Manipulation (Walls)", CFG.AimManip, function(state)
+    CFG.AimManip = state
+end)
+AimSection:AddColorPicker("Target Color", CFG.AimBlue, function(color)
+    CFG.AimBlue = color
+end)
 
 -- // hide / show the window — the library repositions its bottom bar off
 -- MainFrame.Visible on its own, so flipping the frame is the whole toggle
