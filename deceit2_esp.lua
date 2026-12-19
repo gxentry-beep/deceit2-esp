@@ -707,72 +707,20 @@ local function updateAim()
     end
 end
 
--- shoot hook — raw metatable swap wrapped in newcclosure.
--- The earlier bare hookmetamethod version was NOT a C closure and threw
--- on every namecall in the client (freeze + crash). This one is a pure
--- passthrough — one identity compare — for every call except a
--- FireServer on the Shoot remote, and the rewrite runs inside pcall so
--- it can never throw into the engine.
+-- shoot hook — PARKED while a safe variant is battle-tested out-of-band.
+-- History: bare hookmetamethod froze the client; the newcclosure version
+-- lost its Lua upvalues after conversion (oldNamecall read as nil), which
+-- broke every namecall. The fix under test keeps ALL state in getgenv()
+-- and never captures an upvalue inside the C closure. Until it passes,
+-- the bullet redirect stays off and only the aim visuals run.
 local shootRemote = nil
 do
     local blaster = ReplicatedStorage:FindFirstChild("Blaster")
     local remotes = blaster and blaster:FindFirstChild("Remotes")
     shootRemote = remotes and remotes:FindFirstChild("Shoot")
 end
-
-local aimHookAlive = true
-local oldNamecall
-
-local function rewriteAimCall(self, ...)
-    local args = table.pack(...)
-    pcall(function()
-        if CFG.SilentAim and aimState.targetHum and aimState.targetPart and Camera then
-            args[3] = CFrame.lookAt(Camera.CFrame.Position, aimState.point)
-            local keys = {}
-            if type(args[4]) == "table" then
-                for k in pairs(args[4]) do
-                    keys[#keys + 1] = k
-                end
-            end
-            if #keys == 0 then keys = { "1" } end
-            local humans = {}
-            for _, k in ipairs(keys) do
-                humans[k] = aimState.targetHum
-            end
-            args[4] = humans
-            if type(args[5]) == "table" then
-                local parts, points = {}, {}
-                for _, k in ipairs(keys) do
-                    parts[k] = aimState.targetPart
-                    points[k] = aimState.point
-                end
-                args[5].parts = parts
-                args[5].points = points
-            end
-            if aimState.manipulated then
-                manipulatedUntil = os.clock() + 1.2
-            end
-        end
-    end)
-    return oldNamecall(self, table.unpack(args, 1, args.n))
-end
-
-do
-    local mt = getrawmetatable(game)
-    oldNamecall = mt.__namecall
-    setreadonly(mt, false)
-    mt.__namecall = newcclosure(function(self, ...)
-        if aimHookAlive and shootRemote and self == shootRemote then
-            if getnamecallmethod() == "FireServer" then
-                local ok, res = pcall(rewriteAimCall, self, ...)
-                if ok then return res end
-            end
-            return oldNamecall(self, ...)
-        end
-        return oldNamecall(self, ...)
-    end)
-    setreadonly(mt, true)
-end
+local aimHookAlive = false
+local oldNamecall = nil
 
 -- // ============================================================
 -- UPDATE LOOP
