@@ -37,7 +37,17 @@ local CFG = {
     InfectedColor = Color3.fromRGB(255, 32, 32),
     MedkitColor   = Color3.fromRGB(70, 255, 130),
     AmmoColor     = Color3.fromRGB(255, 200, 40),
+    BloodColor    = Color3.fromRGB(225, 35, 50),
+    GlowColor     = Color3.fromRGB(60, 255, 120),
 }
+
+-- // passive blood bag feature — always on, no toggle
+local BLOOD_TAG          = "BloodBagStand"
+local BLOOD_BAG_CHILD    = "blood_bag_together"   -- PickupsConfig BLOOD_STAND.OUTLINE_NEEDS
+local BLOOD_HL_NAME      = "__D2ESP_BAG_HL"
+local DRINK_GLOW_TIME    = 3                      -- seconds the drinker glows green
+local DRINK_NEAR_RADIUS  = 15                     -- a drink happens within prompt range (~10), guard for map resets
+local BLOOD_SCAN_RATE    = 0.25                   -- stand state poll, seconds
 
 local HL_NAME      = "__D2ESP_HL"
 local ITEM_HL_NAME = "__D2ESP_ITEM_HL"
@@ -284,10 +294,126 @@ for tag in pairs(ITEM_TAGS) do
 end
 
 -- // ============================================================
+-- BLOOD BAGS (passive)
+-- Chams on every blood bag stand that still holds a bag. When a bag
+-- disappears from a stand while a player is standing next to it, the
+-- nearest player glows green for DRINK_GLOW_TIME seconds.
+-- ============================================================
+local bloodState = setmetatable({}, { __mode = "k" })   -- stand -> { hasBag, hl }
+local greenUntil = {}                                   -- Player -> os.clock() deadline
+local standCenterCache = setmetatable({}, { __mode = "k" })
+
+local function standCenter(stand)
+    local c = standCenterCache[stand]
+    if c then return c end
+    local ok, cf = pcall(function() return stand:GetBoundingBox() end)
+    if ok and cf then
+        standCenterCache[stand] = cf.Position
+        return cf.Position
+    end
+    return nil
+end
+
+local function dropBloodHighlight(stand)
+    local st = bloodState[stand]
+    if st and st.hl then
+        pcall(st.hl.Destroy, st.hl)
+        st.hl = nil
+    end
+end
+
+local function dropAllBloodHighlights()
+    for stand in pairs(bloodState) do
+        dropBloodHighlight(stand)
+    end
+end
+
+local function nearestPlayerTo(pos)
+    local nearest, best = nil, math.huge
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local char = plr.Character
+        local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart or char:FindFirstChild("Torso"))
+        if root then
+            local d = (root.Position - pos).Magnitude
+            if d < best then
+                best = d
+                nearest = plr
+            end
+        end
+    end
+    return nearest, best
+end
+
+local function onDrink(stand)
+    local center = standCenter(stand)
+    if not center then return end
+    local plr, dist = nearestPlayerTo(center)
+    -- a drink only happens inside prompt range (~10 m); farther means the map
+    -- reset the stands, not a player taking a bag
+    if plr and dist <= DRINK_NEAR_RADIUS then
+        greenUntil[plr] = os.clock() + DRINK_GLOW_TIME
+    end
+end
+
+local function scanBlood()
+    if not Camera then return end
+    local camPos = Camera.CFrame.Position
+
+    for _, stand in ipairs(CollectionService:GetTagged(BLOOD_TAG)) do
+        local bag = stand:FindFirstChild(BLOOD_BAG_CHILD)
+        local hasBag = bag ~= nil and #bag:GetChildren() > 0
+        local st = bloodState[stand]
+        if not st then
+            bloodState[stand] = { hasBag = hasBag }
+            st = bloodState[stand]
+        else
+            if st.hasBag and not hasBag then onDrink(stand) end
+            st.hasBag = hasBag
+        end
+
+        if hasBag and bag then
+            local center = standCenter(stand)
+            local inRange = center ~= nil and (camPos - center).Magnitude <= CFG.MaxDistance
+            if inRange then
+                local hl = st.hl
+                if not hl or hl.Parent ~= bag then
+                    dropBloodHighlight(stand)
+                    hl = bag:FindFirstChild(BLOOD_HL_NAME)
+                    if not hl then
+                        hl = Instance.new("Highlight")
+                        hl.Name = BLOOD_HL_NAME
+                        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                        hl.Parent = bag
+                    end
+                    st.hl = hl
+                end
+                local col = CFG.BloodColor
+                st.hl.FillColor = col
+                st.hl.OutlineColor = col
+                st.hl.FillTransparency = 0.45
+                st.hl.OutlineTransparency = 0
+            else
+                dropBloodHighlight(stand)
+            end
+        else
+            dropBloodHighlight(stand)
+        end
+    end
+
+    for stand in pairs(bloodState) do
+        if not stand.Parent then
+            dropBloodHighlight(stand)
+            bloodState[stand] = nil
+        end
+    end
+end
+
+-- // ============================================================
 -- UPDATE LOOP
 -- ============================================================
 local unloaded = false
 local itemScanAt = 0
+local bloodScanAt = 0
 
 local function hidePlayerDrawings(d)
     if not d then return end
@@ -308,13 +434,19 @@ local function updatePlayers()
                 local dist = (camPos - root.Position).Magnitude
                 local inRange = dist <= CFG.MaxDistance
                 local infected = isInfected(plr)
-                local col = infected and CFG.InfectedColor or CFG.InnocentColor
+
+                -- green drink tell — overrides the normal cham colour while it runs
+                local glowUntil = greenUntil[plr]
+                local glowing = glowUntil ~= nil and os.clock() < glowUntil
+                if glowUntil ~= nil and not glowing then greenUntil[plr] = nil end
+
+                local col = glowing and CFG.GlowColor or (infected and CFG.InfectedColor or CFG.InnocentColor)
 
                 if CFG.PlayerChams and inRange then
                     local hl = ensureCharHighlight(char)
                     hl.FillColor = col
                     hl.OutlineColor = col
-                    hl.FillTransparency = infected and 0.35 or 0.5
+                    hl.FillTransparency = glowing and 0.3 or (infected and 0.35 or 0.5)
                     hl.OutlineTransparency = 0
                 elseif hlForChar[char] then
                     dropCharHighlight(char)
@@ -475,6 +607,12 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
         itemScanAt = 0
         pcall(scanItems)
     end
+
+    bloodScanAt = bloodScanAt + dt
+    if bloodScanAt >= BLOOD_SCAN_RATE then
+        bloodScanAt = 0
+        pcall(scanBlood)
+    end
 end)
 
 -- // players who leave — prune their drawings
@@ -496,6 +634,8 @@ local function teardown()
     table.clear(conns)
 
     dropAllCharHighlights()
+    dropAllBloodHighlights()
+    table.clear(greenUntil)
     for model in pairs(itemState) do dropItem(model) end
     for plr in pairs(drawForPlayer) do dropPlayerDrawings(plr) end
 
@@ -606,7 +746,7 @@ connect(UserInputService.InputBegan, function(input, processed)
     end
 end)
 
-getgenv().DECEIT2_ESP = { Unload = unload, ToggleUI = toggleUI, Version = "1.0", IsInfected = isInfected }
+getgenv().DECEIT2_ESP = { Unload = unload, ToggleUI = toggleUI, Version = "1.0", IsInfected = isInfected, IsGlowing = function(plr) local t = greenUntil[plr] return t ~= nil and os.clock() < t end }
 
 Library:Notify({
     Title = "Deceit 2 ESP loaded",
