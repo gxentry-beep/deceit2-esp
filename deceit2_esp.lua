@@ -33,6 +33,7 @@ local CFG = {
     AmmoESP       = true,
     ItemLabels    = true,
     Fullbright    = true,
+    InfiniteAmmo  = true,
     MaxDistance   = 250,
     InnocentColor = Color3.fromRGB(255, 255, 255),
     InfectedColor = Color3.fromRGB(255, 32, 32),
@@ -115,6 +116,39 @@ local function restoreLighting()
             atm.Density = atmosOrig.Density
             atm.Haze = atmosOrig.Haze
         end)
+    end
+end
+
+-- // ============================================================
+-- INFINITE AMMO (client-side, experimental)
+-- The game ships an official ammo flag: AmmoConfig.INFINITE_ATTRIBUTE
+-- ("InfiniteBullets") on the player + reserve "Bullets", and every
+-- blaster Tool carries "_ammo" / "magazineSize" attributes. We keep
+-- the local copies full so the client never blocks a shot or reload —
+-- whether the server honours the extra shots is up to its Shoot
+-- handler (server owns its own counters).
+-- ============================================================
+local AMMO_ATTR = "_ammo"
+local MAG_ATTR = "magazineSize"
+
+local function topUpAmmo()
+    if LP:GetAttribute("InfiniteBullets") ~= true then
+        LP:SetAttribute("InfiniteBullets", true)
+    end
+    if LP:GetAttribute("Bullets") ~= 20 then
+        LP:SetAttribute("Bullets", 20)
+    end
+    for _, container in ipairs({ LP:FindFirstChild("Backpack"), LP.Character }) do
+        if container then
+            for _, tool in ipairs(container:GetChildren()) do
+                if tool:IsA("Tool") then
+                    local mag = tool:GetAttribute(MAG_ATTR)
+                    if type(mag) == "number" and tool:GetAttribute(AMMO_ATTR) ~= mag then
+                        tool:SetAttribute(AMMO_ATTR, mag)
+                    end
+                end
+            end
+        end
     end
 end
 
@@ -780,6 +814,7 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
     pcall(updatePlayers)
     pcall(animateItems)
     if CFG.Fullbright then pcall(applyFullbright) end
+    if CFG.InfiniteAmmo then pcall(topUpAmmo) end
 
     itemScanAt = itemScanAt + dt
     if itemScanAt >= 1 then
@@ -825,6 +860,7 @@ local function teardown()
     for model in pairs(itemState) do dropItem(model) end
     for plr in pairs(drawForPlayer) do dropPlayerDrawings(plr) end
     pcall(restoreLighting)
+    pcall(function() LP:SetAttribute("InfiniteBullets", nil) end)
 
     pcall(function()
         for _, g in ipairs(CoreGui:GetChildren()) do
@@ -863,6 +899,14 @@ local WorldSection = V_Page:CreateSection("World")
 WorldSection:AddToggle("Fullbright", CFG.Fullbright, function(state)
     CFG.Fullbright = state
     if not state then restoreLighting() end
+end)
+WorldSection:AddToggle("Infinite Ammo", CFG.InfiniteAmmo, function(state)
+    CFG.InfiniteAmmo = state
+    if not state then
+        pcall(function()
+            LP:SetAttribute("InfiniteBullets", nil)
+        end)
+    end
 end)
 
 local PlayersSection = V_Page:CreateSection("Players")
