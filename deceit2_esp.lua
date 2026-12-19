@@ -705,6 +705,18 @@ local function updateAim()
             aimLabel.Position = Vector2.new(cx, cy + CFG.AimFOV + 10)
         end
     end
+
+    local rt = getgenv().__deceit_aim
+    if rt then
+        local dbg = rt.dbg
+        if not dbg then
+            dbg = {}
+            rt.dbg = dbg
+        end
+        dbg.upd = (dbg.upd or 0) + 1
+        dbg.target = aimState.targetPlr and aimState.targetPlr.Name or "nil"
+        dbg.manip = aimState.manipulated
+    end
 end
 
 -- shoot hook v3 — state lives in getgenv(), nothing is captured as an
@@ -722,7 +734,32 @@ end
 
 local function rewriteAimCall(old, self, ...)
     local args = table.pack(...)
-    pcall(function()
+    local dbg = getgenv().__deceit_aim and getgenv().__deceit_aim.dbg
+    if dbg then
+        dbg.shots = (dbg.shots or 0) + 1
+        if not dbg.shapes then
+            local sh = {}
+            for i = 1, math.min(args.n, 6) do
+                local v = args[i]
+                local t = typeof(v)
+                local extra = ""
+                if type(v) == "table" then
+                    local ks = {}
+                    for k, vv in pairs(v) do
+                        ks[#ks + 1] = tostring(k) .. "=" .. typeof(vv)
+                    end
+                    extra = "{" .. table.concat(ks, ","):sub(1, 90) .. "}"
+                elseif t == "Instance" then
+                    extra = "(" .. v.Name .. ")"
+                elseif t == "number" then
+                    extra = "=" .. tostring(v):sub(1, 10)
+                end
+                sh[#sh + 1] = i .. ":" .. t .. extra
+            end
+            dbg.shapes = table.concat(sh, " | ")
+        end
+    end
+    local ok2, err2 = pcall(function()
         if CFG.SilentAim and aimState.targetHum and aimState.targetPart and Camera then
             args[3] = CFrame.lookAt(Camera.CFrame.Position, aimState.point)
             local keys = {}
@@ -751,6 +788,9 @@ local function rewriteAimCall(old, self, ...)
             end
         end
     end)
+    if not ok2 and dbg then
+        dbg.lastErr = tostring(err2)
+    end
     return old(self, table.unpack(args, 1, args.n))
 end
 
