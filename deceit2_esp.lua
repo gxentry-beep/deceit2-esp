@@ -608,9 +608,28 @@ end
 -- ============================================================
 local aimState = {
     targetPlr = nil, targetChar = nil, targetHum = nil, targetPart = nil, point = nil,
-    manipulated = false,
+    manipulated = false, visible = false,
 }
 local manipulatedUntil = 0
+
+-- shot feedback: beam from the muzzle towards the redirected point,
+-- hitmark on the crosshair when a redirect is going to land
+local fxBeam = newDraw("Line")
+if fxBeam then
+    fxBeam.Thickness = 1.6
+    fxBeam.Transparency = 0.1
+    fxBeam.Color = Color3.fromRGB(160, 255, 190)
+end
+local fxHit = newDraw("Text")
+if fxHit then
+    fxHit.Text = "✕"
+    fxHit.Size = 26
+    fxHit.Center = true
+    fxHit.Outline = true
+    fxHit.OutlineColor = Color3.fromRGB(0, 0, 0)
+    fxHit.Color = Color3.fromRGB(255, 255, 255)
+end
+local beamUntil, hitUntil, beamFrom, beamTo = 0, 0, nil, nil
 
 local aimCircle = newDraw("Circle")
 if aimCircle then
@@ -641,6 +660,13 @@ local function hasLineOfSight(char, point)
     return hit == nil
 end
 
+-- body parts in order of preference — the aim point is the first visible
+-- part: head if it's exposed, otherwise any limb peeking round a wall edge
+local AIM_PART_ORDER = {
+    "Head", "Torso", "UpperTorso", "LowerTorso",
+    "Left Arm", "Right Arm", "Left Leg", "Right Leg", "HumanoidRootPart",
+}
+
 local function pickAimTarget()
     if not Camera then return nil end
     local vp = Camera.ViewportSize
@@ -657,11 +683,41 @@ local function pickAimTarget()
                     local d = (sp - center).Magnitude
                     if d <= bestDist then
                         bestDist = d
-                        best = { plr = plr, char = char, hum = hum, part = head, point = head.Position }
+                        best = { plr = plr, char = char, hum = hum, part = head, point = head.Position, visible = false }
                     end
                 end
             end
         end
+    end
+    if not best then return nil end
+
+    -- choose the aim point: head first, else the visible part nearest the
+    -- crosshair — a target half-hidden behind a wall edge gets hit in
+    -- whatever is actually exposed
+    local visPart, visPoint, visDist = nil, nil, math.huge
+    for _, pname in ipairs(AIM_PART_ORDER) do
+        local part = best.char:FindFirstChild(pname)
+        if part and part:IsA("BasePart") then
+            if hasLineOfSight(best.char, part.Position) then
+                local sp2, on2 = w2s(part.Position)
+                if on2 and sp2 then
+                    if pname == "Head" then
+                        visPart, visPoint = part, part.Position
+                        break
+                    end
+                    local dd = (sp2 - center).Magnitude
+                    if dd < visDist then
+                        visDist = dd
+                        visPart, visPoint = part, part.Position
+                    end
+                end
+            end
+        end
+    end
+    if visPart then
+        best.part = visPart
+        best.point = visPoint
+        best.visible = true
     end
     return best
 end
@@ -677,13 +733,16 @@ local function updateAim()
         aimState.targetHum = target.hum
         aimState.targetPart = target.part
         aimState.point = target.point
-        aimState.manipulated = CFG.AimManip and not hasLineOfSight(target.char, target.point)
+        aimState.visible = target.visible
+        -- no exposed part at all = fully behind cover
+        aimState.manipulated = CFG.AimManip and not target.visible
     else
         aimState.targetPlr = nil
         aimState.targetChar = nil
         aimState.targetHum = nil
         aimState.targetPart = nil
         aimState.point = nil
+        aimState.visible = false
         aimState.manipulated = false
     end
 
@@ -703,6 +762,33 @@ local function updateAim()
         aimLabel.Visible = show
         if show then
             aimLabel.Position = Vector2.new(cx, cy + CFG.AimFOV + 10)
+        end
+    end
+
+    -- shot feedback: beam towards the redirected point + crosshair hitmark
+    local now = os.clock()
+    if fxBeam then
+        if now < beamUntil and beamFrom and beamTo then
+            local s1 = w2s(beamFrom)
+            local s2, on2 = w2s(beamTo)
+            if s2 and on2 then
+                fxBeam.From = s1 or Vector2.new(vp.X * 0.72, vp.Y * 0.8)
+                fxBeam.To = s2
+                fxBeam.Color = aimState.manipulated and Color3.fromRGB(255, 90, 90) or Color3.fromRGB(160, 255, 190)
+                fxBeam.Visible = true
+            else
+                fxBeam.Visible = false
+            end
+        else
+            fxBeam.Visible = false
+        end
+    end
+    if fxHit then
+        if now < hitUntil then
+            fxHit.Position = Vector2.new(cx, cy)
+            fxHit.Visible = true
+        else
+            fxHit.Visible = false
         end
     end
 
@@ -809,6 +895,16 @@ local function rewriteAimCall(old, self, ...)
             end
             if aimState.manipulated then
                 manipulatedUntil = os.clock() + 1.2
+            end
+            -- shot feedback: beam towards the redirected point; the
+            -- crosshair hitmark only when the aim point is a visible part
+            -- (that's the shot the server accepts and applies)
+            local camC = Camera.CFrame
+            beamFrom = camC.Position + camC.RightVector * 0.45 - camC.UpVector * 0.35 + camC.LookVector * 1.1
+            beamTo = aimState.point
+            beamUntil = os.clock() + 0.09
+            if not aimState.manipulated then
+                hitUntil = os.clock() + 0.14
             end
         end
     end)
@@ -1111,6 +1207,8 @@ local function teardown()
     end)
     killDraw(aimCircle)
     killDraw(aimLabel)
+    killDraw(fxBeam)
+    killDraw(fxHit)
 
     pcall(function()
         for _, g in ipairs(CoreGui:GetChildren()) do
