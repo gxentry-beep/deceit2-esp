@@ -352,6 +352,9 @@ local function onDrink(stand)
     -- reset the stands, not a player taking a bag
     if plr and dist <= DRINK_NEAR_RADIUS then
         greenUntil[plr] = os.clock() + DRINK_GLOW_TIME
+        -- only infected can drink — the drinker is marked infected from now on
+        -- (stays red after the 3 s green tell, cleared at round end)
+        infectedIds[plr.UserId] = true
     end
 end
 
@@ -409,11 +412,60 @@ local function scanBlood()
 end
 
 -- // ============================================================
+-- INSTANT PROMPTS (passive)
+-- E stops being a hold — HoldDuration is zeroed (client-side only) on
+-- every ProximityPrompt within reach of the local player, so a tap
+-- triggers at once. No remote is touched, the prompt fires natively.
+-- ============================================================
+local promptList = {}
+local promptSeen = setmetatable({}, { __mode = "k" })
+
+local function trackPrompt(inst)
+    if inst:IsA("ProximityPrompt") and not promptSeen[inst] then
+        promptSeen[inst] = true
+        promptList[#promptList + 1] = inst
+    end
+end
+
+for _, d in ipairs(workspace:GetDescendants()) do
+    trackPrompt(d)
+end
+connect(workspace.DescendantAdded, trackPrompt)
+
+local function promptPos(p)
+    local par = p.Parent
+    if not par then return nil end
+    if par:IsA("BasePart") then return par.Position end
+    if par:IsA("Attachment") then return par.WorldPosition end
+    return nil
+end
+
+local function zeroPrompts()
+    local root = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    local pp = root and root.Position
+    if not pp then return end
+    for i = #promptList, 1, -1 do
+        local p = promptList[i]
+        if not p or not p.Parent then
+            table.remove(promptList, i)
+        else
+            local pos = promptPos(p)
+            if pos and (pos - pp).Magnitude <= (p.MaxActivationDistance + 2) then
+                if p.HoldDuration ~= 0 then
+                    p.HoldDuration = 0
+                end
+            end
+        end
+    end
+end
+
+-- // ============================================================
 -- UPDATE LOOP
 -- ============================================================
 local unloaded = false
 local itemScanAt = 0
 local bloodScanAt = 0
+local promptScanAt = 0
 
 local function hidePlayerDrawings(d)
     if not d then return end
@@ -612,6 +664,12 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
     if bloodScanAt >= BLOOD_SCAN_RATE then
         bloodScanAt = 0
         pcall(scanBlood)
+    end
+
+    promptScanAt = promptScanAt + dt
+    if promptScanAt >= 0.25 then
+        promptScanAt = 0
+        pcall(zeroPrompts)
     end
 end)
 
