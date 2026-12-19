@@ -301,6 +301,7 @@ end
 -- ============================================================
 local bloodState = setmetatable({}, { __mode = "k" })   -- stand -> { hasBag, hl }
 local greenUntil = {}                                   -- Player -> os.clock() deadline
+local handsBusyUntil = {}                               -- Player -> os.clock() deadline (drinker's HandsBusy is replicated)
 local standCenterCache = setmetatable({}, { __mode = "k" })
 
 local function standCenter(stand)
@@ -328,39 +329,63 @@ local function dropAllBloodHighlights()
     end
 end
 
-local function nearestPlayerTo(pos)
-    local nearest, best = nil, math.huge
+-- who actually drank? the drinker is the player leaning on the stand with
+-- the game's replicated HandsBusy flag up (set for drink/payphone/place
+-- actions) — a bystander standing next to the stand never gets painted.
+-- no HandsBusy candidate and more than one body around -> no mark at all.
+local function onDrink(stand)
+    local center = standCenter(stand)
+    if not center then return end
+    local now = os.clock()
+
+    local cands, busyCands = {}, {}
     for _, plr in ipairs(Players:GetPlayers()) do
         local char = plr.Character
         local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart or char:FindFirstChild("Torso"))
         if root then
-            local d = (root.Position - pos).Magnitude
-            if d < best then
-                best = d
-                nearest = plr
+            local d = (root.Position - center).Magnitude
+            if d <= DRINK_NEAR_RADIUS then
+                table.insert(cands, { plr = plr, dist = d })
+                local busy = (handsBusyUntil[plr] and handsBusyUntil[plr] >= now)
+                    or char:GetAttribute("HandsBusy") == true
+                if busy then
+                    table.insert(busyCands, { plr = plr, dist = d })
+                end
             end
         end
     end
-    return nearest, best
-end
 
-local function onDrink(stand)
-    local center = standCenter(stand)
-    if not center then return end
-    local plr, dist = nearestPlayerTo(center)
-    -- a drink only happens inside prompt range (~10 m); farther means the map
-    -- reset the stands, not a player taking a bag
-    if plr and dist <= DRINK_NEAR_RADIUS then
-        greenUntil[plr] = os.clock() + DRINK_GLOW_TIME
-        -- only infected can drink — the drinker is marked infected from now on
-        -- (stays red after the 3 s green tell, cleared at round end)
-        infectedIds[plr.UserId] = true
+    local pool = #busyCands > 0 and busyCands or (#cands == 1 and cands or nil)
+    if not pool then return end
+
+    local pick, best = nil, math.huge
+    for _, c in ipairs(pool) do
+        if c.dist < best then
+            best = c.dist
+            pick = c.plr
+        end
     end
+    if not pick then return end
+
+    greenUntil[pick] = now + DRINK_GLOW_TIME
+    -- only infected can drink — the drinker is marked infected from now on
+    -- (stays red after the 3 s green tell, cleared at round end)
+    infectedIds[pick.UserId] = true
 end
 
 local function scanBlood()
     if not Camera then return end
     local camPos = Camera.CFrame.Position
+    local now = os.clock()
+
+    -- keep a short memory of who had HandsBusy raised — the drink lives ~1-3 s
+    -- and the flag can drop right as the bag vanishes
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local char = plr.Character
+        if char and char:GetAttribute("HandsBusy") == true then
+            handsBusyUntil[plr] = now + 2.5
+        end
+    end
 
     for _, stand in ipairs(CollectionService:GetTagged(BLOOD_TAG)) do
         local bag = stand:FindFirstChild(BLOOD_BAG_CHILD)
@@ -694,6 +719,7 @@ local function teardown()
     dropAllCharHighlights()
     dropAllBloodHighlights()
     table.clear(greenUntil)
+    table.clear(handsBusyUntil)
     for model in pairs(itemState) do dropItem(model) end
     for plr in pairs(drawForPlayer) do dropPlayerDrawings(plr) end
 
